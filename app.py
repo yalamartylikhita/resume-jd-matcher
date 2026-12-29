@@ -1,126 +1,61 @@
-import streamlit as st
 import re
 import pdfplumber
-from sklearn.feature_extraction.text import TfidfVectorizer
+import streamlit as st
+from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
 from sklearn.metrics.pairwise import cosine_similarity
 
-# Strong stopwords list
-STOPWORDS = set([
-    "we", "is", "are", "or", "from", "our", "any", "the", "a", "an",
-    "in", "to", "of", "and", "for", "with", "on", "at", "by", "as",
-    "it", "its", "be", "was", "were", "has", "have", "had", "do", "does",
-    "did", "will", "would", "could", "should", "may", "might", "shall",
-    "your", "their", "they", "you", "we", "us", "him", "her", "his",
-    "this", "that", "these", "those", "such", "both", "each", "more",
-    "also", "than", "then", "so", "if", "but", "not", "no", "nor",
-    "looking", "join", "required", "requirements", "responsibilities",
-    "welcome", "apply", "plus", "bonus", "prior", "various", "sources",
-    "senior", "support", "assist", "simple", "good", "learn", "grow",
-    "build", "work", "perform", "present", "collect", "understand",
-    "expose", "familiarity", "eagerness", "insights", "freshers",
-    "intern", "team", "field", "concepts", "advantage", "evaluation",
-    "building", "cleaning", "collecting", "manipulation", "personal",
-    "academic", "knowledge", "understanding", "experience", "skills"
-])
+SHORT_FORMS = {"ml": "machine learning", "nlp": "natural language processing",
+               "eda": "exploratory data analysis"}
+FILLER = {"looking", "required", "requirements", "responsibilities",
+          "experience", "knowledge", "understanding", "familiarity",
+          "skills", "intern", "team", "join", "plus", "bonus"}
 
-def clean_text(text):
+
+def read_pdf(file):
+    with pdfplumber.open(file) as pdf:
+        return " ".join(page.extract_text() or "" for page in pdf.pages)
+
+
+def clean(text):
     text = text.lower()
-    text = re.sub(r'[^a-z0-9\s]', '', text)
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
+    text = re.sub(r"[^a-z0-9+#\s]", " ", text)   # keeps C++ and C#
+    for short, full in SHORT_FORMS.items():
+        text = re.sub(rf"\b{short}\b", full, text)
+    return [w for w in text.split()
+            if w not in ENGLISH_STOP_WORDS and w not in FILLER]
 
-def extract_text_from_pdf(pdf_file):
-    text = ""
-    with pdfplumber.open(pdf_file) as pdf:
-        for page in pdf.pages:
-            text += page.extract_text() or ""
-    return text
 
-def get_keywords(text):
-    cleaned = clean_text(text)
-    words = cleaned.split()
-    # Filter out stopwords and very short words
-    keywords = set([
-        w for w in words
-        if w not in STOPWORDS and len(w) > 3
-    ])
-    return keywords
+def match(resume_words, jd_words):
+    vectors = TfidfVectorizer(token_pattern=r"\S+").fit_transform(
+        [" ".join(resume_words), " ".join(jd_words)])
+    similarity = cosine_similarity(vectors[0], vectors[1])[0][0]
 
-def match_score(resume_text, jd_text):
-    # TF-IDF similarity
-    resume_clean = clean_text(resume_text)
-    jd_clean = clean_text(jd_text)
-    vectorizer = TfidfVectorizer(stop_words='english', ngram_range=(1, 2))
-    tfidf_matrix = vectorizer.fit_transform([resume_clean, jd_clean])
-    tfidf_score = cosine_similarity(
-        tfidf_matrix[0:1], tfidf_matrix[1:2]
-    )[0][0] * 100
+    matched = set(jd_words) & set(resume_words)
+    missing = set(jd_words) - set(resume_words)
+    coverage = len(matched) / len(set(jd_words))
 
-    # Keyword match
-    jd_keywords = get_keywords(jd_text)
-    resume_keywords = get_keywords(resume_text)
-    matched = resume_keywords.intersection(jd_keywords)
-    missing = jd_keywords - resume_keywords
+    score = (0.4 * similarity + 0.6 * coverage) * 100
+    return round(float(score), 2), sorted(matched), sorted(missing)
 
-    if len(jd_keywords) > 0:
-        keyword_score = (len(matched) / len(jd_keywords)) * 100
-    else:
-        keyword_score = 0
 
-    # Final score — 40% TF-IDF + 60% keyword match
-    final_score = round((tfidf_score * 0.4) + (keyword_score * 0.6), 2)
-
-    return final_score, list(matched), list(missing)
-
-# --- Streamlit UI ---
 st.set_page_config(page_title="Resume Match Scorer", page_icon="📄")
 st.title("📄 Resume–JD Match Scorer")
-st.write("Upload your resume and paste any job description — works for any role!")
 
-col1, col2 = st.columns(2)
-
-with col1:
-    st.subheader("Upload Resume (PDF)")
-    pdf_file = st.file_uploader("Upload your resume", type=["pdf"])
-
-with col2:
-    st.subheader("Job Description")
-    jd = st.text_area("Paste the job description here", height=250)
+pdf_file = st.file_uploader("Upload your resume (PDF)", type=["pdf"])
+jd = st.text_area("Paste the job description", height=200)
 
 if st.button("Analyse Match"):
-    if pdf_file and jd:
-        resume_text = extract_text_from_pdf(pdf_file)
-
-        if not resume_text.strip():
-            st.error("Could not extract text from PDF. Please try another file.")
-        else:
-            score, matched, missing = match_score(resume_text, jd)
-
-            st.markdown("---")
-
-            if score >= 70:
-                st.success(f"✅ Match Score: {score}% — Strong Match!")
-            elif score >= 40:
-                st.warning(f"⚠️ Match Score: {score}% — Average Match")
-            else:
-                st.error(f"❌ Match Score: {score}% — Poor Match")
-
-            st.progress(int(score))
-
-            col3, col4 = st.columns(2)
-            with col3:
-                st.subheader("✅ Matched Keywords")
-                if matched:
-                    for kw in matched:
-                        st.markdown(f"🟢 {kw}")
-                else:
-                    st.write("None")
-            with col4:
-                st.subheader("❌ Missing Keywords")
-                if missing:
-                    for kw in missing:
-                        st.markdown(f"🔴 {kw}")
-                else:
-                    st.write("None")
+    if not pdf_file or not jd.strip():
+        st.error("Please upload a resume and paste a job description.")
     else:
-        st.error("Please upload your resume and paste the job description!")
+        resume_words = clean(read_pdf(pdf_file))
+        jd_words = clean(jd)
+
+        if not resume_words or not jd_words:
+            st.error("Could not find enough text to compare.")
+        else:
+            score, matched, missing = match(resume_words, jd_words)
+            st.subheader(f"Match Score: {score}%")
+            st.progress(int(score))
+            st.write("**Matched:**", ", ".join(matched) or "None")
+            st.write("**Missing:**", ", ".join(missing) or "None")
